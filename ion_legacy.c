@@ -23,6 +23,7 @@
 #include <linux/uaccess.h>
 
 #define ION_FLAG_CACHED		1
+#define ION_QSECOM_HEAP_MASK	BIT(27)
 
 struct ion_allocation_data {
 	__u64 len;
@@ -77,6 +78,31 @@ struct ion_legacy_client {
 
 static struct dma_heap *ion_heap_cached;
 static struct dma_heap *ion_heap_uncached;
+static struct dma_heap *ion_heap_cma;
+static DEFINE_MUTEX(ion_cma_lock);
+
+static struct dma_heap *ion_get_cma_heap(void)
+{
+	struct dma_heap *heap;
+
+	heap = READ_ONCE(ion_heap_cma);
+	if (heap)
+		return heap;
+
+	mutex_lock(&ion_cma_lock);
+	if (!ion_heap_cma) {
+		heap = dma_heap_find("reserved");
+		if (!heap)
+			heap = dma_heap_find("default_cma_region");
+		if (heap) {
+			pr_info("ion_legacy: bound QSEECOM contiguous CMA heap\n");
+			WRITE_ONCE(ion_heap_cma, heap);
+		}
+	}
+	heap = ion_heap_cma;
+	mutex_unlock(&ion_cma_lock);
+	return heap;
+}
 
 static int ion_legacy_open(struct inode *inode, struct file *file)
 {
@@ -148,8 +174,16 @@ static int ion_legacy_alloc(struct ion_legacy_client *client,
 	if (!len)
 		return -EINVAL;
 
-	heap = (data->flags & ION_FLAG_CACHED) ? ion_heap_cached :
-	       (ion_heap_uncached ? ion_heap_uncached : ion_heap_cached);
+	if (data->heap_id_mask & ION_QSECOM_HEAP_MASK) {
+		heap = ion_get_cma_heap();
+		if (!heap) {
+			pr_err_ratelimited("ion_legacy: CMA heap unavailable for QSEECOM alloc\n");
+			return -ENODEV;
+		}
+	} else {
+		heap = (data->flags & ION_FLAG_CACHED) ? ion_heap_cached :
+		       (ion_heap_uncached ? ion_heap_uncached : ion_heap_cached);
+	}
 	if (!heap)
 		return -ENODEV;
 
@@ -428,6 +462,8 @@ static int __init ion_legacy_init(void)
 static void __exit ion_legacy_exit(void)
 {
 	misc_deregister(&ion_legacy_misc);
+	if (ion_heap_cma)
+		dma_heap_put(ion_heap_cma);
 	if (ion_heap_uncached)
 		dma_heap_put(ion_heap_uncached);
 	if (ion_heap_cached)
