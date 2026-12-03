@@ -174,7 +174,8 @@ static int ion_legacy_alloc(struct ion_legacy_client *client,
 	if (!len)
 		return -EINVAL;
 
-	if (data->heap_id_mask & ION_QSECOM_HEAP_MASK) {
+	/* A mask of all heaps (Codec2) must not consume the QSEECOM CMA pool. */
+	if (data->heap_id_mask == ION_QSECOM_HEAP_MASK) {
 		heap = ion_get_cma_heap();
 		if (!heap) {
 			pr_err_ratelimited("ion_legacy: CMA heap unavailable for QSEECOM alloc\n");
